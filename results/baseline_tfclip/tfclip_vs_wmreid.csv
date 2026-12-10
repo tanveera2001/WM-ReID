@@ -1,0 +1,3 @@
+dataset,setting,TF-CLIP rank-1,TF-CLIP mAP,WM-ReID rank-1,WM-ReID mAP,diff rank-1 (WM-ReID - TF-CLIP),diff mAP,WM-ReID full pipeline
+DukeMTMC-VideoReID,no target statistics,85.3,81.0,80.3,80.3,-5.0,-0.7,
+DukeMTMC-VideoReID,+ camera centering,87.2,84.5,88.9,88.1,1.7,3.6,89.3 / 88.0

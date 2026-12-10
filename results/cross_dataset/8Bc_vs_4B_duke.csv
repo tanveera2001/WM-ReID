@@ -1,0 +1,5 @@
+dataset,setting,D4-full rank-1,D4-U8C rank-1,diff rank-1,D4-full mAP,D4-U8C mAP,diff mAP
+DukeMTMC-VideoReID,8 clips,78.2,80.3,2.1,77.5,80.3,2.8
+DukeMTMC-VideoReID,8 clips + camera centering,87.3,88.9,1.6,87.0,88.1,1.1
+DukeMTMC-VideoReID,8 clips + camera latent norm.,81.2,83.3,2.1,79.5,82.4,2.9
+DukeMTMC-VideoReID,8 clips + latent norm. + centering (Update 3),87.7,89.3,1.6,87.1,88.0,0.9

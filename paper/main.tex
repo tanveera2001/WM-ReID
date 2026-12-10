@@ -1,0 +1,562 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage[table]{xcolor}
+\usepackage{cite}
+\usepackage{balance}
+\usepackage{stfloats}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\R}[2]{#1\,/\,#2}
+\newcommand{\B}[2]{\textbf{#1}\,/\,\textbf{#2}}
+\definecolor{rowgray}{gray}{0.93}
+
+\begin{document}
+
+\title{WM-ReID: Teaching a Video World Model to\\Recognise People in Cameras It Has Never Seen}
+
+\author{\IEEEauthorblockN{Md.\ Tanveer Ahmed (2311582042), Md Fahad Islam Athoy (2312344642), Md.\ Rezwan Ahmed (2312861042)}
+\IEEEauthorblockA{Department of Electrical and Computer Engineering, North South University, Dhaka, Bangladesh}}
+
+\maketitle
+
+\begin{abstract}
+A city that installs a new set of CCTV cameras wants to find the same person across all of them on day one, without paying people to label thousands of video clips first. Today's video person re-identification (re-ID) models struggle with exactly this: they are trained on one camera network and lose a large part of their accuracy when the lighting, colours and viewpoints change. We present WM-ReID, a re-ID system built on V-JEPA~2, a self-supervised video world model that learned how scenes look and move from about a million hours of internet video. We fine-tune its last eight blocks for identity while it keeps solving its original task of predicting hidden parts of the video, and we sample training batches so that people from the same camera must be told apart. At test time, two light steps remove the ``style'' of each new camera: camera latent normalization inside the encoder and camera centering on the final features. Neither needs a single identity label. Trained only on MARS and tested on three datasets it never saw, WM-ReID reaches 79.7\% rank-1 on iLIDS-VID, 92.5\% on PRID-2011 and 89.3\% on DukeMTMC-VideoReID. That is 11.9, 1.8 and 2.1 points above TF-CLIP (AAAI 2024) trained on the same data and given the same camera centering. We also explain, with simple measurements of the feature space, why each component moves the score up or down.
+\end{abstract}
+
+\begin{IEEEkeywords}
+person re-identification, video, world model, V-JEPA 2, cross-dataset generalisation, camera normalization
+\end{IEEEkeywords}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig1_teaser.pdf}
+\caption{Conventional versus ours. Both models are trained on MARS only and then tested on three datasets they have never seen. TF-CLIP is the conventional strong baseline; we also give it the same camera centering we use, so the comparison is fair. WM-ReID wins on all three datasets, and by 11.9 rank-1 points on the hardest one (iLIDS-VID).}
+\label{fig:teaser}
+\end{figure}
+
+\section{Introduction}
+
+\IEEEPARstart{P}{erson} re-identification asks a simple question: given a short video of a person from one camera, which videos from other cameras show the same person? The answer matters for finding a lost child in a shopping mall, for following a suspect across a campus, and for counting how people move through a station. Video re-ID has become very accurate on its own benchmarks. On MARS~\cite{zheng2016mars}, the best published methods now get 93\% or more of the queries right at rank~1~\cite{yu2024tfclip,lin2026csip,nguyen2025agvpreid}.
+
+The trouble starts when the model leaves home. A real buyer does not have the cameras of MARS. They have their own cameras, with their own lighting, colours, heights and backgrounds, and they rarely have labelled data for them. When a model trained on one camera network is moved to another, a good part of its accuracy is lost. Our own reproduction of TF-CLIP~\cite{yu2024tfclip}, a strong recent method, gets 92.5\% rank-1 on MARS but only 63.1\% on iLIDS-VID~\cite{wang2014ilids} when it is trained on MARS alone.
+
+We think two things cause this drop. First, the features a model learns from a few hundred people are narrow: they know the people and cameras of the training set, not people and cameras in general. Second, every camera leaves its own fingerprint on the feature vector. Two different people filmed by the same camera can look more alike to the model than one person filmed by two cameras.
+
+Our answer to the first problem is to start from a \emph{world model}. V-JEPA~2~\cite{assran2025vjepa2} was trained, without any labels, to predict missing parts of videos in a learned feature space. To do that well it has to understand how bodies, clothes and motion look in many kinds of scenes. We keep this ability alive during re-ID training by keeping its prediction task as an extra loss. Our answer to the second problem has two parts. During training, half of the batches contain people from one shared camera, so the model cannot use the camera as a shortcut. At test time, we remove the average ``camera style'' twice: once inside the encoder and once on the final features. Both steps use only unlabelled video from the new camera, which a buyer can record in a few minutes after installation.
+
+Fig.~\ref{fig:teaser} shows the result. On iLIDS-VID, PRID-2011~\cite{hirzer2011prid} and DukeMTMC-VideoReID~\cite{wu2018duke}, WM-ReID beats TF-CLIP even after we give TF-CLIP the same camera centering.
+
+Scores alone do not tell us why a method works, so a large part of this paper looks inside the model. For each change we made, we measure how much of the feature variance comes from the camera, how similar different people look, and how far the true match is from the closest wrong person. These numbers explain why camera centering gives the biggest jump, why more clips barely matter, and why the two camera steps work best together.
+
+Our contributions are:
+\begin{itemize}
+\item \textbf{A re-ID system built on a video world model.} WM-ReID fine-tunes the last eight blocks of V-JEPA~2 for identity while keeping its feature-prediction loss, and uses camera-aware batches so that same-camera people must be separated.
+\item \textbf{Two label-free test-time camera steps.} Camera latent normalization (CLN) shifts the encoder's internal features of each new camera to the training statistics, and camera centering removes the remaining camera offset from the final features.
+\item \textbf{Strong cross-dataset results.} Trained on MARS only, WM-ReID gets \textbf{79.7\% / 92.5\% / 89.3\%} rank-1 on iLIDS-VID / PRID-2011 / DukeMTMC-VideoReID, which is \textbf{+11.9 / +1.8 / +2.1} over TF-CLIP with the same camera centering.
+\item \textbf{An explanation of every score change.} Using four easy-to-compute measurements of the feature space, we show what each component changes in the representation and why the score goes up or down.
+\end{itemize}
+
+\section{Literature Review}
+
+\textbf{Video person re-ID.} MARS~\cite{zheng2016mars} made large-scale video re-ID possible, and most work since then has tried to combine information across frames better. STMN~\cite{eom2021stmn} stores spatial and temporal patterns in memories, AP3D~\cite{gu2020ap3d} aligns appearance before 3D convolution, and PSTA~\cite{wang2021psta} and CTL~\cite{liu2021ctl} model relations between body parts over time. Transformers then took over: DCCT~\cite{liu2023dcct} couples a CNN with a transformer, and CLIP-based methods use the strong image encoder of CLIP~\cite{radford2021clip}. CLIP-ReID~\cite{li2023clipreid} learns text prompts for identities, TF-CLIP~\cite{yu2024tfclip} removes the text and builds identity memories from video features, and CLIMB-ReID~\cite{yu2025climb} adds Mamba blocks. The newest results come from extra cues: AG-VPReID-Net~\cite{nguyen2025agvpreid} uses several streams, and CSIP-ReID~\cite{lin2026csip} pre-trains with 3D skeletons. All of these papers train and test on the same dataset. Few report what happens on a new camera network, which is the setting a buyer actually faces.
+
+\textbf{Generalising to new cameras.} Domain generalisation for re-ID tries to learn features that survive a change of dataset. IBN-Net~\cite{pan2018ibn} mixes instance and batch normalization to remove style, and SNR~\cite{jin2020snr} removes style and then puts back the identity part. CamStyle~\cite{zhong2018camstyle} turns images into the style of other cameras, and camera-aware proxies~\cite{wang2021cap} treat each camera separately when making pseudo labels. A second line of work adapts at test time without labels. AdaBN~\cite{li2018adabn} recomputes batch-norm statistics on the target data, and TENT~\cite{wang2021tent} also updates a few parameters. Our camera latent normalization is in the spirit of AdaBN but is done per camera, inside a transformer, and changes no weights. Camera centering is related to removing the common mean direction of an embedding space~\cite{mu2018allbutthetop}.
+
+\textbf{World models and self-supervised video.} A world model learns how the world changes so that it can predict what comes next~\cite{ha2018worldmodels,hafner2020dreamer,lecun2022path}. JEPA models do this in feature space rather than pixel space: I-JEPA~\cite{assran2023ijepa} predicts the features of hidden image blocks, V-JEPA~\cite{bardes2024vjepa} does the same for video, and V-JEPA~2~\cite{assran2025vjepa2} scales it to more than a million hours of video. Unlike pixel reconstruction in VideoMAE~\cite{tong2022videomae}, the model does not waste effort on details such as exact textures. To our knowledge, no earlier re-ID work fine-tunes such a world model and keeps its prediction objective during re-ID training. That gap is where our work sits.
+
+\section{Methodology}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figs/fig2_arch.pdf}
+\caption{WM-ReID end to end. There is one V-JEPA~2 encoder, run once per clip. During training (dashed parts), a masked copy of the clip also goes through the encoder and a predictor must guess the hidden parts. At test time (yellow), camera latent normalization is applied between blocks 20 and 21, the 8 clip features are averaged, and each camera's mean is removed before cosine ranking. Takeaway: the prediction branch costs nothing at test time, and the camera steps add only two vector subtractions.}
+\label{fig:arch}
+\end{figure*}
+
+Fig.~\ref{fig:arch} shows the whole system. We first describe the encoder, then the two training branches, then the test-time steps.
+
+\subsection{Problem setup}
+
+We have a training set of tracklets from MARS, each labelled with a person ID and a camera ID. At test time we get a new set of cameras. One set of tracklets is the query set and another is the gallery. For each query, the model must sort the gallery so that tracklets of the same person, filmed by a \emph{different} camera, come first. The test people never appear in training, so the model cannot learn them; it can only learn a general way of describing people. We are allowed to know which camera each test tracklet came from, as every CCTV system does, but we never see the test identity labels.
+
+\subsection{Input and encoder}
+
+A tracklet is a short video of one person from one camera. During training we take a random clip of 16 frames, keeping every second frame, and resize each frame to $256\times128$ pixels. We apply random horizontal flips and random erasing, each with probability 0.5.
+
+The encoder is the ViT-L version of V-JEPA~2~\cite{assran2025vjepa2}. It cuts the clip into small space--time cubes of 2 frames by $16\times16$ pixels, which gives $8\times16\times8 = 1{,}024$ tokens, and passes them through 24 transformer blocks. Blocks 1--16 stay frozen, so the general video knowledge of the model is kept. Blocks 17--24 are fine-tuned. We use layer-wise learning-rate decay~\cite{clark2020electra}: block 24 gets the full encoder learning rate, and every block below it gets 0.85 times the rate of the block above. The top blocks can change a lot, the lower ones only a little.
+
+\subsection{Identity branch}
+
+We average the token outputs of the last four blocks (21--24), which gives one 1024-dimensional vector per token. An attentive pooling layer~\cite{lee2019set} with one learned query then looks at all 1,024 tokens and gives more weight to the useful ones, such as the person rather than the background. A linear layer and a batch-norm layer~\cite{luo2019bag} turn the result into the identity feature $\mathbf{f}$.
+
+Two standard losses train this branch. The ID loss $\mathcal{L}_{\mathrm{id}}$ is a cross-entropy over the 625 MARS training identities, computed on the batch-norm output. The triplet loss $\mathcal{L}_{\mathrm{tri}}$~\cite{hermans2017triplet} works inside each batch. For every clip it finds the hardest positive, the same person's clip that looks most different, and the hardest negative, a different person's clip that looks most similar, and pushes the first closer than the second:
+\begin{equation}
+\mathcal{L}_{\mathrm{tri}} = \log\!\big(1 + e^{\,d(a,p) - d(a,n)}\big),
+\end{equation}
+where $d$ is the Euclidean distance between features, $a$ is the anchor, $p$ the hardest positive and $n$ the hardest negative.
+
+\subsection{Prediction branch (the world-model part)}
+
+During training, each clip also goes through the encoder a second time with parts of it hidden. We alternate between two kinds of masks: 8 small blocks that together hide about 15\% of the clip, or 2 large blocks that hide about 70\%. At least 10\% of the tokens always stay visible. The encoder sees only the visible tokens, and a predictor of 12 transformer blocks must guess the features of the hidden ones. The correct answers come from a frozen copy of the original V-JEPA~2 encoder, which sees the full clip. The prediction loss is the mean absolute error between the guess $\hat{\mathbf{z}}$ and the target $\mathbf{z}$ over the hidden tokens $M$:
+\begin{equation}
+\mathcal{L}_{\mathrm{pred}} = \frac{1}{|M|}\sum_{t\in M} \lVert \hat{\mathbf{z}}_t - \mathbf{z}_t \rVert_1 .
+\end{equation}
+The total loss is
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\mathrm{id}} + \mathcal{L}_{\mathrm{tri}} + \lambda\,\mathcal{L}_{\mathrm{pred}}, \qquad \lambda = 1 .
+\end{equation}
+The idea is simple. Re-ID training alone pushes the encoder to remember the 625 training people. The prediction task keeps it honest about how videos work in general. The predictor and the frozen copy are thrown away after training, so they cost nothing at test time.
+
+\subsection{Camera-aware batches}
+
+Every training step uses $P \times K = 8 \times 4 = 32$ clips: 8 people with 4 tracklets each. In a normal batch the 8 people are random, so they usually come from different cameras, and the model can tell them apart by background or lighting alone. In a \emph{camera-aware} batch we first pick one camera $c$ at random, then 8 people who appear in camera $c$ and in at least one other camera. For each person we take 2 tracklets from camera $c$ and 2 from other cameras. Half of all batches are built this way.
+
+This changes what the triplet loss sees. The hardest negatives are now different people \emph{in the same camera}, who share the same background and light, so the camera cannot be used to separate them. The hardest positives are the same person \emph{in a different camera}. The model is pushed to look at the person and to ignore the camera.
+
+\subsection{Test time}
+
+\textbf{More clips.} One clip covers only 32 frames, about one second of video. At test time we take $N$ clips with start points spread evenly over the tracklet and average their identity features. We compare $N=4$ and $N=8$. Tracklets shorter than 32 frames give one clip.
+
+\textbf{Camera latent normalization (CLN).} Each camera has its own style, and the last blocks of the encoder were tuned for the styles of the six MARS cameras. CLN moves the internal features of a new camera back to familiar ground. Let $\mathbf{z}$ be a token after block 20. For each test camera $c$ we compute the mean token $\boldsymbol{\mu}_c$ over all clips from that camera, and we keep the mean $\boldsymbol{\mu}_{s}$ of 1,500 MARS training tracklets (each MARS camera weighted equally). Before block 21 we replace every token by
+\begin{equation}
+\tilde{\mathbf{z}} = \mathbf{z} - \boldsymbol{\mu}_c + \boldsymbol{\mu}_{s}.
+\end{equation}
+This is one subtraction and one addition per token. No weights change and no labels are used. CLN is not used during training. We tried several versions of CLN (different layers, different statistics) and picked the block-20 mean shift on PRID-2011; we report this honestly because it means CLN was chosen with the help of one test set.
+
+\textbf{Camera centering (CC).} After averaging the clip features we L2-normalise them. Then, for each test camera, we subtract the mean feature of all test tracklets from that camera:
+\begin{equation}
+\mathbf{v} = \mathbf{u} - \frac{1}{|T_c|}\sum_{\mathbf{u}'\in T_c}\mathbf{u}', \qquad \mathbf{u}\in T_c .
+\end{equation}
+
+\textbf{Ranking.} Query and gallery tracklets are compared by cosine similarity, and the gallery is sorted from most to least similar.
+
+\textbf{Inductive versus transductive.} With only clips and averaging, each tracklet is encoded on its own; we call this \emph{inductive}. CLN and CC need the camera ID and statistics from many unlabelled test tracklets; we call this \emph{transductive}. No identity label of the test set is ever used, but the two settings should not be mixed in a comparison, so every table marks them as I and T.
+
+\section{Experimental Setup}
+
+\begin{table}[t]
+\centering
+\caption{Datasets. Takeaway: we train on MARS only, and the three test sets differ from it and from each other in cameras, tracklet length and difficulty.}
+\label{tab:data}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & MARS (train) & iLIDS-VID & PRID-2011 & Duke-Video \\
+\midrule
+Use & training & test & test & test \\
+Cameras & 6 & 2 & 2 & 8 \\
+Identities used & 625 & 150 / split & 89 / split & 702 query \\
+Tracklets used & 8,298 & 600 & 356 & 3,338 \\
+Frames & 509,914 & 42,459 & 38,466 & 557,612 \\
+Mean length (frames) & -- & 71 & 108 & 167 \\
+Protocol & -- & 10 splits & 10 splits & official \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Datasets.} Table~\ref{tab:data} lists the data. All models are trained on the full MARS training split~\cite{zheng2016mars}: 625 people, 8,298 tracklets and about 510 thousand frames from six cameras on a university campus. We never train on the test datasets. iLIDS-VID~\cite{wang2014ilids} was filmed in an airport hall with two cameras and has strong lighting changes and occlusion. PRID-2011~\cite{hirzer2011prid} has two outdoor cameras; as is standard, we use the 178 people seen by both. For both datasets we use the 10 official splits, with 150 (iLIDS-VID) or 89 (PRID-2011) test people per split, camera 1 as query and camera 2 as gallery, and we report the mean over the splits. DukeMTMC-VideoReID~\cite{wu2018duke} has eight cameras; we use its official split of 702 query tracklets and 2,636 gallery tracklets, which include 408 distractor people.
+
+\textbf{Metrics.} Rank-1 is the share of queries whose most similar gallery tracklet is the right person. If 89 queries are tested and 82 are right at the top, rank-1 is $82/89 = 92.1\%$. Mean average precision (mAP) also rewards the model for putting \emph{all} correct matches near the top. Following the standard protocol, gallery tracklets of the same person from the same camera as the query are ignored.
+
+\textbf{Implementation.} Table~\ref{tab:hyper} gives the main settings. Training runs for 6,000 steps with AdamW~\cite{loshchilov2019adamw}, 300 warm-up steps and then cosine decay, mixed precision, and gradient checkpointing~\cite{chen2016checkpoint} to fit the eight trainable blocks in memory. Everything ran on Kaggle with two NVIDIA T4 GPUs and a single seed. A model is trained once and then evaluated with every test-time variant, so the rows of one model in our tables differ only at test time.
+
+\begin{table}[t]
+\centering
+\caption{Training settings of WM-ReID (8B+c). Takeaway: apart from the number of trainable blocks and the batch sampler, the 4B and 8B+c models share every setting.}
+\label{tab:hyper}
+\footnotesize
+\begin{tabular}{@{}ll@{}}
+\toprule
+Encoder & V-JEPA 2 ViT-L, 24 blocks, 17--24 trained \\
+Learning rates & encoder $3\times10^{-5}$ (top block), \\
+ & head $3.5\times10^{-4}$, predictor $10^{-4}$ \\
+Layer-wise LR decay & 0.85 per block \\
+Steps / warm-up & 6,000 / 300, cosine decay \\
+Batch & 8 people $\times$ 4 tracklets \\
+Camera-aware batches & 50\%, 2 same-camera + 2 other \\
+Clip & 16 frames, stride 2, $256\times128$ \\
+Augmentation & flip 0.5, random erasing 0.5 \\
+Masks & 8 blocks $\approx$15\% or 2 blocks $\approx$70\% \\
+Loss weights & ID 1, triplet 1, prediction $\lambda=1$ \\
+Feature & 1024-d, batch-norm output, cosine \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Statistical tests.} Because we train each model once, we test whether a difference is real or just luck in two ways. For rank-1 we use McNemar's test~\cite{mcnemar1947}: it only looks at the queries that one model gets right and the other gets wrong, and asks whether this split could happen by chance. For mAP we use the Wilcoxon signed-rank test~\cite{wilcoxon1945} on the per-query average precision. We also give 95\% bootstrap intervals~\cite{efron1993bootstrap}, made by resampling the queries 10,000 times. On iLIDS-VID and PRID-2011 we also count in how many of the 10 splits one model beats the other.
+
+\textbf{Model names.} \emph{4B} is the earlier model with four trainable blocks (21--24) and normal batches. \emph{8B+c} is the final model with eight trainable blocks and camera-aware batches. Both use the prediction loss.
+
+\textbf{Baseline.} We reproduced TF-CLIP~\cite{yu2024tfclip} with the authors' code and configuration (CLIP ViT-B/16, 80 epochs) and trained it on the same MARS split. We use its final epoch rather than the best epoch on the test set. TF-CLIP uses a learned embedding for each MARS camera; for unseen cameras we give it the average of its six camera embeddings. At test time it reads every frame in chunks of 8, as in the original paper.
+
+\section{Results}
+
+\begin{table*}[t]
+\centering
+\caption{Cross-dataset results, rank-1 / mAP (\%). All models are trained on MARS only. I = inductive (each tracklet encoded on its own), T = transductive (uses test camera IDs and unlabelled test statistics, no identity labels). Bold: best within each protocol. Takeaway: camera centering gives the largest single gain and CLN adds a smaller gain on top of it. In the transductive protocol the final 8B+c model beats TF-CLIP on all three datasets; in the inductive protocol it wins clearly only on iLIDS-VID.}
+\label{tab:main}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llllccc@{}}
+\toprule
+Model & Training & Test pipeline & Prot. & iLIDS-VID & PRID-2011 & DukeMTMC-VideoReID \\
+\midrule
+TF-CLIP~\cite{yu2024tfclip} (AAAI'24) & CLIP ViT-B/16 & all frames & I & \R{63.1}{72.0} & \B{87.0}{91.7} & \B{85.3}{81.0} \\
+TF-CLIP~\cite{yu2024tfclip} (AAAI'24) & CLIP ViT-B/16 & all frames + CC & T & \R{67.8}{76.5} & \R{90.7}{94.0} & \R{87.2}{84.5} \\
+\midrule
+WM-ReID & 4B & 4 clips & I & \R{63.9}{74.8} & \R{85.1}{89.8} & \R{78.9}{77.7} \\
+WM-ReID & 4B & 8 clips & I & \R{64.7}{74.9} & \R{85.1}{89.9} & \R{78.2}{77.5} \\
+WM-ReID & 4B & 8 clips + CLN & T & \R{67.4}{77.3} & \R{88.5}{92.5} & \R{81.2}{79.5} \\
+WM-ReID & 4B & 8 clips + CC & T & \R{75.7}{83.6} & \R{90.0}{93.4} & \R{87.3}{87.0} \\
+WM-ReID & 4B & 8 clips + CC + CLN & T & \R{78.8}{85.6} & \R{90.8}{94.1} & \R{87.7}{87.1} \\
+\midrule
+WM-ReID & 8B+c & 8 clips & I & \B{69.5}{77.9} & \R{86.4}{91.2} & \R{80.3}{80.3} \\
+WM-ReID & 8B+c & 8 clips + CLN & T & \R{72.9}{80.2} & \R{90.2}{93.7} & \R{83.3}{82.4} \\
+WM-ReID & 8B+c & 8 clips + CC & T & \R{78.5}{85.0} & \R{92.1}{94.8} & \R{88.9}{\textbf{88.1}} \\
+\rowcolor{rowgray}
+\textbf{WM-ReID (ours)} & 8B+c & 8 clips + CC + CLN & T & \B{79.7}{85.9} & \B{92.5}{95.3} & \textbf{89.3}\,/\,88.0 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:main} is the main result. With the full test pipeline, WM-ReID reaches 79.7\% rank-1 on iLIDS-VID, 92.5\% on PRID-2011 and 89.3\% on DukeMTMC-VideoReID. Against TF-CLIP with the same camera centering, the gains are +11.9, +1.8 and +2.1 rank-1 points, and +9.4, +1.3 and +3.5 mAP points.
+
+The inductive rows tell a more mixed story, and we want to be clear about it. Without any test statistics, WM-ReID is far better on iLIDS-VID (69.5\% against 63.1\%), about equal on PRID-2011 (86.4\% against 87.0\%, but with a slightly lower mAP), and worse on Duke in rank-1 (80.3\% against 85.3\%) while almost equal in mAP (80.3\% against 81.0\%). So WM-ReID's advantage is strongest when the new cameras look very different from MARS, as in the airport of iLIDS-VID, and when the test-time camera steps are allowed.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig4_ladder.pdf}
+\caption{Rank-1 as components are added. Takeaway: going from 4 to 8 clips barely changes anything, camera centering (CC) causes the big jump, and CLN and the 8B+c training add smaller but steady gains on top.}
+\label{fig:ladder}
+\end{figure}
+
+Fig.~\ref{fig:ladder} shows the same numbers as a ladder. The order of gains is clear: camera centering is the largest step, CLN is a medium step, the better training (8B+c) is a smaller but consistent step, and more clips is almost nothing. The next section explains why.
+
+\section{Why the Scores Change}
+
+To understand each step, we measured four simple properties of the final features on the test tracklets. All features are L2-normalised first, so similarity means cosine similarity, a number between $-1$ and $1$.
+
+\begin{enumerate}
+\item \textbf{Camera share} (\%): how much of the total spread of the features comes from the difference between camera means. If the two cameras' clouds of points sit in different places, this number is high.
+\item \textbf{Different-person similarity}: the average similarity between two tracklets of \emph{different} people. If it is high, all features point in nearly the same direction.
+\item \textbf{True-match similarity}: the average similarity between two tracklets of the \emph{same} person from different cameras.
+\item \textbf{Margin}: true-match similarity minus the different-person similarity across cameras. A larger margin means the right person stands out more clearly from the crowd.
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\caption{What each step does to the feature space (mean over 10 splits for iLIDS-VID and PRID-2011). Camera share: \% of feature variance explained by camera means. Diff.\ person / true match: mean cosine similarity of different-person pairs and of same-person cross-camera pairs. Margin: true match minus different-person similarity across cameras. Takeaway: CLN removes part of the camera share; centering removes almost all of it and pulls different people apart, which roughly doubles the margin. 8B+c starts with a lower camera share and a larger margin than 4B.}
+\label{tab:diag}
+\footnotesize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}llccccccccccc@{}}
+\toprule
+& & \multicolumn{5}{c}{iLIDS-VID} & & \multicolumn{5}{c}{PRID-2011} \\
+\cmidrule{3-7}\cmidrule{9-13}
+Model & Test pipeline & R-1 & Cam.\ share & Diff.\ person & True match & Margin & & R-1 & Cam.\ share & Diff.\ person & True match & Margin \\
+\midrule
+4B & 8 clips & 64.7 & 3.02 & 0.509 & 0.821 & 0.327 & & 85.1 & 5.76 & 0.542 & 0.854 & 0.338 \\
+4B & + CLN & 67.4 & 1.88 & 0.421 & 0.805 & 0.394 & & 88.5 & 3.75 & 0.410 & 0.833 & 0.444 \\
+4B & + CC & 75.7 & 0.02 & $-$0.003 & 0.671 & 0.673 & & 90.0 & 0.03 & $-$0.008 & 0.763 & 0.770 \\
+4B & + CC + CLN & 78.8 & 0.01 & $-$0.004 & 0.680 & 0.683 & & 90.8 & 0.02 & $-$0.008 & 0.763 & 0.771 \\
+\midrule
+8B+c & 8 clips & 69.5 & 2.14 & 0.522 & 0.848 & 0.335 & & 86.4 & 5.37 & 0.511 & 0.856 & 0.371 \\
+8B+c & + CLN & 72.9 & 1.44 & 0.440 & 0.829 & 0.397 & & 90.2 & 2.91 & 0.368 & 0.841 & 0.491 \\
+8B+c & + CC & 78.5 & 0.02 & $-$0.003 & 0.699 & 0.701 & & 92.1 & 0.03 & $-$0.007 & 0.781 & 0.788 \\
+8B+c & + CC + CLN & 79.7 & 0.01 & $-$0.003 & 0.702 & 0.704 & & 92.5 & 0.02 & $-$0.008 & 0.782 & 0.789 \\
+\midrule
+TF-CLIP & all frames & 63.1 & 2.06 & 0.633 & 0.863 & 0.237 & & 87.0 & 2.21 & 0.581 & 0.881 & 0.308 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:diag} gives the numbers for iLIDS-VID and PRID-2011. On Duke we could measure the 8B+c model only, and the pattern is the same: the camera share falls from 3.69\% to 2.91\% with CLN and to 0.01\% with centering, and the margin grows from 0.478 to 0.521 with CLN and to 0.833 with centering. We now go through the steps one by one.
+
+\subsection{From 4 clips to 8 clips: almost no change}
+
+Rank-1 moves by +0.8 on iLIDS-VID, 0.0 on PRID-2011 and $-$0.7 on Duke. These changes are tiny. On Duke, $-$0.7 points is 5 queries out of 702.
+
+The reason is the length of the tracklets. Four clips already cover up to $4 \times 32 = 128$ frames. In iLIDS-VID, 96\% of the tracklets are shorter than 128 frames, and in PRID-2011, 76\% are. For these tracklets, the extra four clips mostly re-read frames that the first four clips already used, so the average feature hardly moves. Duke is different: 63\% of its tracklets are longer than 128 frames, so 8 clips do see new frames. But longer Duke tracklets also contain more pose changes, occlusion and tracking noise, and averaging in more of these frames does not make the feature cleaner. We kept 8 clips for the rest of our experiments because the feature then depends less on which frames happen to be picked, not because it improved the score.
+
+\subsection{Adding CLN: a medium gain}
+
+CLN adds +2.7 rank-1 on iLIDS-VID, +3.4 on PRID-2011 and +3.0 on Duke for the 4B model. Table~\ref{tab:diag} shows what it changes. The camera share falls by about a third (3.02\% to 1.88\% on iLIDS-VID, 5.76\% to 3.75\% on PRID-2011). Different people also become less similar (0.509 to 0.421 on iLIDS-VID), while the true match stays almost as similar as before (0.821 to 0.805). So the margin grows from 0.327 to 0.394.
+
+Why does a shift at block 20 help? Blocks 21--24, the attentive pooling and the batch norm were all tuned on MARS. A new camera with a different light and background shifts the average of the tokens that enter block 21. The attention and normalization inside those blocks then behave in ways they were never trained for, for example by spending attention on the background. CLN moves the tokens back to the average the blocks know, so they work in familiar conditions again.
+
+CLN alone does not remove the camera share, because it only fixes the \emph{average} token at one layer. Blocks 21--24 are non-linear, and they can rebuild part of the camera difference from other details, such as how colours vary inside a frame.
+
+\subsection{Adding camera centering: the biggest gain}
+
+Centering adds +11.0 rank-1 on iLIDS-VID, +4.9 on PRID-2011 and +9.1 on Duke over 8 clips alone, much more than CLN. Table~\ref{tab:diag} shows two effects.
+
+First, the camera share drops to almost zero (3.02\% to 0.02\% on iLIDS-VID). This is expected: after we subtract each camera's mean, the two cameras' clouds of points sit on top of each other (Fig.~\ref{fig:pca}).
+
+Second, and more important, the different-person similarity drops from about 0.5 to about 0. Before centering, all features point in nearly the same direction, so two random people already have a similarity of 0.5. The part of the feature that is shared by everyone fills up the cosine score and leaves little room for the part that tells people apart. A small example makes this clear. Suppose every feature has a shared part of length 1 in the same direction, plus a personal part of length 1 in its own direction. Two different people then have a similarity of about $1/2$, and the same person seen twice has a similarity of 1. The gap is only 0.5. Remove the shared part, and two different people drop to about 0 while the same person stays near 1. The gap doubles. This is exactly what we see: the margin grows from 0.327 to 0.673 on iLIDS-VID and from 0.338 to 0.770 on PRID-2011. The true-match similarity also falls (0.821 to 0.671), because the shared part also helped it, but it falls much less than the different-person similarity. Fig.~\ref{fig:hist} shows this as histograms.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig3_pca.pdf}
+\caption{PRID-2011 test features of the 8B+c model, drawn along the line joining the two camera means (horizontal) and the main direction of the remaining spread (vertical). Yellow lines join the same person in the two cameras. Takeaway: before centering, the two cameras sit apart; after centering, their means meet, so a person is compared with people, not with a camera.}
+\label{fig:pca}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig5_hist.pdf}
+\caption{iLIDS-VID (split 1, 8B+c, 8 clips): similarity of each query to its true match and to its closest wrong person. Takeaway: before centering, both sit close to 1 and overlap heavily; after centering, the wrong people move down much more than the true match, so more queries are ranked correctly.}
+\label{fig:hist}
+\end{figure}
+
+Why is the gain largest on iLIDS-VID and smallest on PRID-2011? iLIDS-VID starts with the smallest margin (0.327) because of its strong lighting changes and low image quality, so it has the most to gain. PRID-2011 already starts at 85.1\% rank-1, so there are fewer mistakes left to fix. Duke has eight cameras, and every query must be matched across several of them, so removing camera offsets helps many queries at once.
+
+The same measurements also explain why centering helps TF-CLIP much less (+4.7 rank-1 on iLIDS-VID, +3.7 on PRID-2011, +1.9 on Duke). Its camera share is already lower (about 2\% on all three datasets), so there is less camera offset to remove. Its features are even more crowded in one direction (different-person similarity 0.633 on iLIDS-VID), but its personal part is weaker, as its margin of only 0.237 shows.
+
+\subsection{Using CLN and centering together}
+
+On top of centering, CLN still adds +3.1 rank-1 on iLIDS-VID, +0.8 on PRID-2011 and +0.4 on Duke for the 4B model. If centering already removes the camera mean, why does CLN still help?
+
+The two steps fix different things. Centering works on the final feature and can only subtract a constant vector. It cannot undo what the camera shift did \emph{inside} the network, such as which parts of the frame the attention looked at. CLN fixes the input to blocks 21--24, so the model looks at the right things in the first place. Centering then removes whatever camera offset is left. In Table~\ref{tab:diag}, the margin after centering is a little higher with CLN (0.673 to 0.683 on iLIDS-VID), and the true-match similarity rises from 0.671 to 0.680. The gain is largest on iLIDS-VID, where the camera change inside the network is strongest, and smallest on Duke, where the cameras look more like those of MARS.
+
+\subsection{Eight trainable blocks and camera-aware batches}
+
+The final model changes two things in training: it trains eight blocks instead of four, and half of its batches are camera-aware. With the full test pipeline, it adds +0.9 rank-1 on iLIDS-VID, +1.7 on PRID-2011 and +1.6 on Duke. Without any test-time camera steps, the gain is larger: +4.8 on iLIDS-VID, +1.3 on PRID-2011 and +2.1 on Duke.
+
+Table~\ref{tab:diag} shows why. Before any normalization, 8B+c already has a lower camera share than 4B (2.14\% against 3.02\% on iLIDS-VID, 5.37\% against 5.76\% on PRID-2011) and a larger margin (0.335 against 0.327, and 0.371 against 0.338). This is what camera-aware batches should do: the hardest negatives come from the same camera, so the model is punished whenever it separates people by their camera. The four extra blocks (17--20) give the model more room to rebuild mid-level features, such as the shape of clothes and body parts, for identity.
+
+The gain shrinks after CLN and centering because these steps remove camera information too. The two kinds of fixes overlap: camera-aware training does at training time some of what centering does at test time. This is also why the inductive gain is the most useful one in practice: it helps even when no test statistics are available.
+
+We must point out one limit. Because two things changed at once, we cannot yet say how much of the gain comes from the extra blocks and how much from the camera-aware batches. An ablation with eight blocks and normal batches is prepared but was not finished in time.
+
+\subsection{Does the world-model loss help?}
+
+\begin{table}[t]
+\centering
+\caption{Effect of the prediction (world-model) loss, 4B models with 4 test clips. Takeaway: the loss gives a clear gain when training on a small dataset (iLIDS-VID), but on full MARS it changes the scores by less than one point, in both directions.}
+\label{tab:pred}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Train $\rightarrow$ test & without $\mathcal{L}_{\mathrm{pred}}$ & with $\mathcal{L}_{\mathrm{pred}}$ \\
+\midrule
+iLIDS-VID $\rightarrow$ iLIDS-VID (R-1 / mAP) & \R{86.9}{91.6} & \R{88.0}{92.1} \\
+MARS $\rightarrow$ MARS (R-1 / mAP) & \R{89.2}{84.6} & \R{89.1}{84.3} \\
+MARS $\rightarrow$ iLIDS-VID (R-1 / mAP) & \R{64.6}{74.0} & \R{63.9}{74.8} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:pred} compares the same model with and without the prediction loss. When we train and test on iLIDS-VID, which has only 150 training people per split, the loss adds 1.1 rank-1 points. When we train on all of MARS, it changes the scores by less than a point: rank-1 goes slightly down and mAP slightly up on iLIDS-VID. Our reading is that the loss acts as a regulariser. It matters when the training set is small and the model could easily memorise it, and matters less when there are 625 people to learn from. We keep it because it costs nothing at test time and never hurt by more than 0.7 points, but we do not claim that it is the main source of our gains. On full MARS, most of the gains come from the V-JEPA~2 features themselves, from the training choices of 8B+c, and from the camera steps.
+
+\subsection{How stable are these gains across splits?}
+
+\begin{table}[t]
+\centering
+\caption{Is each step a gain in every split? Number of the 10 splits where the step raises rank-1 (better / equal / worse). Takeaway: CLN, centering and the 8B+c training (without test statistics) help in almost every split; the small extra gain of 8B+c on top of the full pipeline is not consistent.}
+\label{tab:splits}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Step & iLIDS-VID & PRID-2011 \\
+\midrule
+4B: + CLN (vs 8 clips) & 10 / 0 / 0 & 8 / 2 / 0 \\
+4B: + CC (vs 8 clips) & 10 / 0 / 0 & 10 / 0 / 0 \\
+4B: + CLN on top of CC & 8 / 2 / 0 & 6 / 3 / 1 \\
+8B+c vs 4B, 8 clips only & 10 / 0 / 0 & 6 / 2 / 2 \\
+8B+c vs 4B, full pipeline & 5 / 1 / 4 & 6 / 2 / 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A mean over 10 splits can hide a gain that comes from one or two lucky splits, so Table~\ref{tab:splits} counts, for each step, the splits where rank-1 goes up, stays the same or goes down. Centering raises rank-1 in every split of both datasets, by 6.0 to 13.3 points on iLIDS-VID. CLN is almost as reliable: it never lowers rank-1 when used alone, and on top of centering it helps in 8 of 10 iLIDS-VID splits and hurts in only one PRID-2011 split. The 8B+c model is better than 4B in all 10 iLIDS-VID splits when no test statistics are used, by 2.0 to 7.3 points. With the full pipeline, however, it wins only 5 of 10 iLIDS-VID splits and loses 4, so its +0.9 mean gain there should not be trusted on its own. This matches what we saw in the feature measurements: once CLN and centering have removed the camera information, there is little left for camera-aware training to add. The split-to-split spread also shrinks with the stronger models. The standard deviation of rank-1 on PRID-2011 falls from 4.5 points for 4B with 8 clips to 2.1 points for the full 8B+c pipeline, so the final model is not only better on average but also less sensitive to which 89 people are in the test set.
+
+\section{Discussion}
+
+\subsection{In-domain results on MARS}
+
+\begin{table}[t]
+\centering
+\caption{In-domain results on MARS (rank-1 / mAP, inductive, 4 test clips for WM-ReID). Published numbers are as reported by their authors. Takeaway: WM-ReID was designed for new cameras, not for MARS itself; it is competitive with 2021--2023 methods but below the newest ones.}
+\label{tab:mars}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llc@{}}
+\toprule
+Method & Venue & MARS \\
+\midrule
+STMN~\cite{eom2021stmn} & ICCV'21 & \R{90.5}{84.5} \\
+PSTA~\cite{wang2021psta} & ICCV'21 & \R{91.5}{85.8} \\
+DCCT~\cite{liu2023dcct} & TNNLS'23 & \R{92.3}{87.5} \\
+TF-CLIP~\cite{yu2024tfclip} & AAAI'24 & \R{93.0}{89.4} \\
+CLIMB-ReID~\cite{yu2025climb} & AAAI'25 & \R{93.3}{89.7} \\
+AG-VPReID-Net~\cite{nguyen2025agvpreid} & CVPR'25 & \R{93.2}{\textbf{91.5}} \\
+CSIP-ReID~\cite{lin2026csip} & AAAI'26 & \R{\textbf{94.2}}{90.4} \\
+\midrule
+TF-CLIP, our run (final epoch) & -- & \R{92.5}{89.1} \\
+WM-ReID 4B & ours & \R{89.1}{84.3} \\
+WM-ReID 8B+c & ours & \R{90.8}{85.7} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:mars} puts our models next to published MARS results. On MARS itself, WM-ReID 8B+c gets 90.8\% / 85.7\%, which is a significant gain over 4B (McNemar test~\cite{mcnemar1947} on rank-1) but still below TF-CLIP and the newest methods. This fits the rest of our findings. The CLIP-based methods are very good at the cameras they were trained on; WM-ReID is better at cameras it has never seen. Note also that the published TF-CLIP number (93.0\%) comes from the best of many checkpoints evaluated on the test set, while our run uses the final epoch (92.5\%).
+
+\subsection{Where WM-ReID still fails}
+
+\begin{table}[t]
+\centering
+\caption{MARS rank-1 (\%) by query tracklet length. Takeaway: WM-ReID loses to TF-CLIP mainly on very short tracklets, where it can use only one clip; on tracklets of 128--255 frames it is better.}
+\label{tab:len}
+\footnotesize
+\begin{tabular}{@{}lrcc@{}}
+\toprule
+Length (frames) & Queries & WM-ReID & TF-CLIP \\
+\midrule
+$<$32 & 939 & 88.4 & \textbf{90.6} \\
+32--63 & 382 & 90.6 & \textbf{92.9} \\
+64--127 & 454 & 93.4 & \textbf{94.9} \\
+128--255 & 184 & \textbf{97.3} & 95.1 \\
+$\geq$256 & 21 & 90.5 & \textbf{95.2} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To see where the remaining errors are, we split the 1,980 MARS queries by tracklet length (Table~\ref{tab:len}). Almost half of the queries (939) are shorter than 32 frames. For them WM-ReID can take only one clip, while TF-CLIP reads every frame, and WM-ReID is 2.2 points behind. On tracklets of 128--255 frames, where our clips can spread over a longer stretch of time, WM-ReID is 2.2 points \emph{ahead}. The 94 queries that both models get wrong are short as well: their median length is 21 frames, against 35 frames for all queries. Very short tracklets give little motion to work with, and they are often cut short because the person was hidden or left the view. By camera, the largest gap is on MARS camera~2, where WM-ReID is 5.5 points behind TF-CLIP; on camera~6 it is 3.8 points ahead. A better way to handle short tracklets, for example by sampling overlapping clips, is a clear next step.
+
+\subsection{Cost}
+
+\begin{table}[t]
+\centering
+\caption{Size and test-time work (approximate). Takeaway: WM-ReID uses a larger encoder but reads at most 128 frames per tracklet, and its camera steps cost almost nothing.}
+\label{tab:cost}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & WM-ReID (8B+c) & TF-CLIP \\
+\midrule
+Encoder & ViT-L, $\approx$300M & ViT-B/16, $\approx$86M \\
+Trained encoder params & $\approx$100M (8 blocks) & all \\
+Extra modules at test & none (predictor dropped) & temporal module (TMD) \\
+Frames read per tracklet & $\leq$128 (8 clips $\times$ 16) & all frames \\
+Camera steps & 2 vector subtractions & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:cost} compares the two systems. WM-ReID's encoder is about 3.5 times larger, so one clip costs more. On the other hand, it reads at most 128 frames per tracklet, while TF-CLIP reads every frame, which matters for long tracklets: on Duke the mean tracklet is 167 frames long and the longest is 9,324. In our runs, TF-CLIP's dense test on MARS took about 4.5 hours on two T4 GPUs. Each of the eight trained blocks of ViT-L has about 12.6M parameters, so about 100M parameters are trained; the predictor is used only in training. The camera steps need one mean vector per camera, which is computed once and then reused.
+
+\subsection{How a buyer would use it}
+
+The transductive steps sound like a limitation, but for a fixed camera network they fit naturally into installation. After the cameras are mounted, the system records a few minutes of normal footage from each camera, runs the person tracker, and computes two mean vectors per camera: one after block 20 for CLN and one on the final features for centering. No one needs to label anything. From then on, every new query is handled with these stored means, so the per-query cost is the same as for the inductive model. If a camera is moved or its lighting changes a lot, the means can simply be recomputed. This is much cheaper than collecting and labelling a new training set for every site, which is what most re-ID models would need to reach the same accuracy on new cameras.
+
+\subsection{What did not work}
+
+A paper that only shows what worked gives a wrong picture, so we list the main ideas we tried and dropped. We started from STMN~\cite{eom2021stmn} with a ResNet backbone, and replacing the backbone with a frozen V-JEPA~2 encoder was the first big step. Adding STMN's memory modules on top of V-JEPA~2 did not help. We tried using the world model's \emph{surprise}, its prediction error, to decide which frames to trust; it found unusual frames well, but did not improve re-ID. Predicting future frames instead of hidden parts, adding a second identity head, switching to V-JEPA~2.1, and mixing fine-tuned and pre-trained weights were also not kept. Finally, we tried adding 3D skeletons from a MotionBERT~\cite{zhu2023motionbert} encoder. The gain disappeared when we shuffled the skeletons between people, which showed that it came from the extra head and not from the skeletons. Each of these taught us something, but none of them beat the simpler model described here.
+
+\subsection{Limitations}
+
+Our best numbers are transductive: CLN and centering need a batch of unlabelled video from each new camera before matching starts. For a fixed CCTV network this is easy, but it does not help a single query from an unknown camera. CLN was chosen among several variants with the help of PRID-2011. All models were trained once with one seed, so differences below about one point should be read with care. The 8B+c model changes two things at once, and the backbones of WM-ReID (ViT-L, about 300M parameters) and TF-CLIP (ViT-B, about 86M) differ in size, which also affects the comparison. A run on the clothes-changing MEVID dataset~\cite{davila2023mevid} is in progress and not reported here.
+
+\section{Conclusion}
+
+We built WM-ReID, a video re-ID system that starts from a self-supervised world model and is designed for cameras it has never seen. Trained on MARS only, it reaches 79.7\%, 92.5\% and 89.3\% rank-1 on iLIDS-VID, PRID-2011 and DukeMTMC-VideoReID, ahead of TF-CLIP under the same protocol. Our measurements of the feature space show where these gains come from. Raw features are crowded in one direction and carry a camera offset, so the cosine score is filled by parts that every person shares. Camera centering removes this and roughly doubles the margin between the right person and the wrong ones. CLN fixes the camera shift inside the encoder, which centering cannot reach. Camera-aware training lowers the camera share before any of this happens. More test clips matter little, because most test tracklets are short.
+
+For a buyer, the message is practical: install the cameras, record a few minutes of unlabelled video from each, and the system adapts without a single label. Next, we want to finish the ablation that separates the extra blocks from the camera-aware batches, test on MEVID, and find a version of CLN that works from a single query so that the method also becomes fully inductive.
+
+\section*{Acknowledgment}
+We thank Dr.\ Nabeel Mohammed for his guidance throughout this project, and Kaggle for the free GPU time that made our experiments possible.
+
+\begin{thebibliography}{99}
+\footnotesize
+
+\bibitem{zheng2016mars} L. Zheng, Z. Bie, Y. Sun, J. Wang, C. Su, S. Wang, and Q. Tian, ``MARS: A video benchmark for large-scale person re-identification,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2016, pp. 868--884.
+
+\bibitem{wang2014ilids} T. Wang, S. Gong, X. Zhu, and S. Wang, ``Person re-identification by video ranking,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2014, pp. 688--703.
+
+\bibitem{hirzer2011prid} M. Hirzer, C. Beleznai, P. M. Roth, and H. Bischof, ``Person re-identification by descriptive and discriminative classification,'' in \emph{Proc. Scandinavian Conf. Image Anal. (SCIA)}, 2011, pp. 91--102.
+
+\bibitem{wu2018duke} Y. Wu, Y. Lin, X. Dong, Y. Yan, W. Ouyang, and Y. Yang, ``Exploit the unknown gradually: One-shot video-based person re-identification by stepwise learning,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2018, pp. 5177--5186.
+
+\bibitem{assran2025vjepa2} M. Assran, A. Bardes, D. Fan, Q. Garrido, R. Howes, M. Komeili, M. Muckley, A. Rizvi, C. Roberts, K. Sinha, A. Zholus, \emph{et al.}, ``V-JEPA 2: Self-supervised video models enable understanding, prediction and planning,'' \emph{arXiv preprint arXiv:2506.09985}, 2025.
+
+\bibitem{bardes2024vjepa} A. Bardes, Q. Garrido, J. Ponce, X. Chen, M. Rabbat, Y. LeCun, M. Assran, and N. Ballas, ``Revisiting feature prediction for learning visual representations from video,'' \emph{arXiv preprint arXiv:2404.08471}, 2024.
+
+\bibitem{assran2023ijepa} M. Assran, Q. Duval, I. Misra, P. Bojanowski, P. Vincent, M. Rabbat, Y. LeCun, and N. Ballas, ``Self-supervised learning from images with a joint-embedding predictive architecture,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2023, pp. 15619--15629.
+
+\bibitem{lecun2022path} Y. LeCun, ``A path towards autonomous machine intelligence,'' \emph{OpenReview preprint}, 2022.
+
+\bibitem{ha2018worldmodels} D. Ha and J. Schmidhuber, ``Recurrent world models facilitate policy evolution,'' in \emph{Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2018.
+
+\bibitem{hafner2020dreamer} D. Hafner, T. Lillicrap, J. Ba, and M. Norouzi, ``Dream to control: Learning behaviors by latent imagination,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2020.
+
+\bibitem{yu2024tfclip} C. Yu, X. Liu, Y. Wang, P. Zhang, and H. Lu, ``TF-CLIP: Learning text-free CLIP for video-based person re-identification,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, 2024, pp. 6764--6772.
+
+\bibitem{radford2021clip} A. Radford, J. W. Kim, C. Hallacy, A. Ramesh, G. Goh, S. Agarwal, G. Sastry, A. Askell, P. Mishkin, J. Clark, G. Krueger, and I. Sutskever, ``Learning transferable visual models from natural language supervision,'' in \emph{Proc. Int. Conf. Mach. Learn. (ICML)}, 2021, pp. 8748--8763.
+
+\bibitem{li2023clipreid} S. Li, L. Sun, and Q. Li, ``CLIP-ReID: Exploiting vision-language model for image re-identification without concrete text labels,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, 2023, pp. 1405--1413.
+
+\bibitem{yu2025climb} C. Yu, X. Liu, J. Zhu, Y. Wang, P. Zhang, and H. Lu, ``CLIMB-ReID: A hybrid CLIP-Mamba framework for person re-identification,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, 2025, pp. 9589--9597.
+
+\bibitem{lin2026csip} R. Lin, A. J. Wang, J. Mo, and M. Li, ``Skeletons speak louder than text: A motion-aware pretraining paradigm for video-based person re-identification,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, 2026.
+
+\bibitem{nguyen2025agvpreid} H. Nguyen, K. Nguyen, A. Pemasiri, F. Liu, S. Sridharan, and C. Fookes, ``AG-VPReID: A challenging large-scale benchmark for aerial-ground video-based person re-identification,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2025, pp. 1241--1251.
+
+\bibitem{eom2021stmn} C. Eom, G. Lee, J. Lee, and B. Ham, ``Video-based person re-identification with spatial and temporal memory networks,'' in \emph{Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)}, 2021, pp. 12036--12045.
+
+\bibitem{gu2020ap3d} X. Gu, H. Chang, B. Ma, H. Zhang, and X. Chen, ``Appearance-preserving 3D convolution for video-based person re-identification,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2020, pp. 228--243.
+
+\bibitem{wang2021psta} Y. Wang, P. Zhang, S. Gao, X. Geng, H. Lu, and D. Wang, ``Pyramid spatial-temporal aggregation for video-based person re-identification,'' in \emph{Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)}, 2021, pp. 12026--12035.
+
+\bibitem{liu2021ctl} J. Liu, Z.-J. Zha, W. Wu, K. Zheng, and Q. Sun, ``Spatial-temporal correlation and topology learning for person re-identification in videos,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2021, pp. 4370--4379.
+
+\bibitem{liu2023dcct} X. Liu, C. Yu, P. Zhang, and H. Lu, ``Deeply coupled convolution--transformer with spatial--temporal complementary learning for video-based person re-identification,'' \emph{IEEE Trans. Neural Netw. Learn. Syst.}, 2023.
+
+\bibitem{hermans2017triplet} A. Hermans, L. Beyer, and B. Leibe, ``In defense of the triplet loss for person re-identification,'' \emph{arXiv preprint arXiv:1703.07737}, 2017.
+
+\bibitem{luo2019bag} H. Luo, Y. Gu, X. Liao, S. Lai, and W. Jiang, ``Bag of tricks and a strong baseline for deep person re-identification,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. Workshops (CVPRW)}, 2019, pp. 1487--1495.
+
+\bibitem{pan2018ibn} X. Pan, P. Luo, J. Shi, and X. Tang, ``Two at once: Enhancing learning and generalization capacities via IBN-Net,'' in \emph{Proc. Eur. Conf. Comput. Vis. (ECCV)}, 2018, pp. 464--479.
+
+\bibitem{jin2020snr} X. Jin, C. Lan, W. Zeng, Z. Chen, and L. Zhang, ``Style normalization and restitution for generalizable person re-identification,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2020, pp. 3143--3152.
+
+\bibitem{zhong2018camstyle} Z. Zhong, L. Zheng, Z. Zheng, S. Li, and Y. Yang, ``Camera style adaptation for person re-identification,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2018, pp. 5157--5166.
+
+\bibitem{wang2021cap} M. Wang, B. Lai, J. Huang, X. Gong, and X.-S. Hua, ``Camera-aware proxies for unsupervised person re-identification,'' in \emph{Proc. AAAI Conf. Artif. Intell.}, 2021, pp. 2764--2772.
+
+\bibitem{li2018adabn} Y. Li, N. Wang, J. Shi, X. Hou, and J. Liu, ``Adaptive batch normalization for practical domain adaptation,'' \emph{Pattern Recognit.}, vol. 80, pp. 109--117, 2018.
+
+\bibitem{wang2021tent} D. Wang, E. Shelhamer, S. Liu, B. Olshausen, and T. Darrell, ``Tent: Fully test-time adaptation by entropy minimization,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2021.
+
+\bibitem{mu2018allbutthetop} J. Mu and P. Viswanath, ``All-but-the-top: Simple and effective postprocessing for word representations,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2018.
+
+\bibitem{tong2022videomae} Z. Tong, Y. Song, J. Wang, and L. Wang, ``VideoMAE: Masked autoencoders are data-efficient learners for self-supervised video pre-training,'' in \emph{Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2022.
+
+\bibitem{clark2020electra} K. Clark, M.-T. Luong, Q. V. Le, and C. D. Manning, ``ELECTRA: Pre-training text encoders as discriminators rather than generators,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2020.
+
+\bibitem{lee2019set} J. Lee, Y. Lee, J. Kim, A. Kosiorek, S. Choi, and Y. W. Teh, ``Set transformer: A framework for attention-based permutation-invariant neural networks,'' in \emph{Proc. Int. Conf. Mach. Learn. (ICML)}, 2019, pp. 3744--3753.
+
+\bibitem{loshchilov2019adamw} I. Loshchilov and F. Hutter, ``Decoupled weight decay regularization,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2019.
+
+\bibitem{chen2016checkpoint} T. Chen, B. Xu, C. Zhang, and C. Guestrin, ``Training deep nets with sublinear memory cost,'' \emph{arXiv preprint arXiv:1604.06174}, 2016.
+
+\bibitem{mcnemar1947} Q. McNemar, ``Note on the sampling error of the difference between correlated proportions or percentages,'' \emph{Psychometrika}, vol. 12, no. 2, pp. 153--157, 1947.
+
+\bibitem{wilcoxon1945} F. Wilcoxon, ``Individual comparisons by ranking methods,'' \emph{Biometrics Bull.}, vol. 1, no. 6, pp. 80--83, 1945.
+
+\bibitem{efron1993bootstrap} B. Efron and R. J. Tibshirani, \emph{An Introduction to the Bootstrap}. New York, NY, USA: Chapman \& Hall, 1993.
+
+\bibitem{zhu2023motionbert} W. Zhu, X. Ma, Z. Liu, L. Liu, W. Wu, and Y. Wang, ``MotionBERT: A unified perspective on learning human motion representations,'' in \emph{Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)}, 2023, pp. 15085--15099.
+
+\bibitem{davila2023mevid} D. Davila, D. Du, B. Lewis, C. Funk, J. Van Pelt, R. Collins, K. Corona, M. Brown, S. Arlington, and A. Hoogs, ``MEVID: Multi-view extended videos with identities for video person re-identification,'' in \emph{Proc. IEEE/CVF Winter Conf. Appl. Comput. Vis. (WACV)}, 2023, pp. 1634--1643.
+
+\end{thebibliography}
+
+\end{document}

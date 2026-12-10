@@ -1,0 +1,42 @@
+# weights and features (too large)
+*.pth
+*.pt
+*.ckpt
+*.npz
+*.npy
+
+# datasets and private files
+data/
+datasets/
+kaggle.json
+.env
+
+# archives and LaTeX build files
+*.zip
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.synctex.gz
+
+# Python / Jupyter
+__pycache__/
+.ipynb_checkpoints/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Additional model files
+*.safetensors
+*.onnx
+*.h5
+*.hdf5

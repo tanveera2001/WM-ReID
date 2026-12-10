@@ -1,0 +1,9 @@
+dataset,setting,D4-full rank-1,D4-U8C rank-1,diff rank-1,D4-full mAP,D4-U8C mAP,diff mAP
+PRID-2011,8 clips,85.1,86.4,1.3,89.9,91.2,1.3
+PRID-2011,8 clips + camera centering,90.0,92.1,2.1,93.4,94.8,1.4
+PRID-2011,8 clips + camera latent norm.,88.5,90.2,1.7,92.5,93.7,1.2
+PRID-2011,8 clips + latent norm. + centering (Update 3),90.8,92.5,1.7,94.1,95.3,1.2
+iLIDS-VID,8 clips,64.7,69.5,4.8,74.9,77.9,3.0
+iLIDS-VID,8 clips + camera centering,75.7,78.5,2.8,83.6,85.0,1.4
+iLIDS-VID,8 clips + camera latent norm.,67.4,72.9,5.5,77.3,80.2,2.9
+iLIDS-VID,8 clips + latent norm. + centering (Update 3),78.8,79.7,0.9,85.6,85.9,0.3
