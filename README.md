@@ -7,7 +7,7 @@ Supervisor: Dr. Nabeel Mohammed
 |---|---|---|
 | Md. Tanveer Ahmed | 2311582042 | tanveer.ahmed07@northsouth.edu |
 | Md Fahad Islam Athoy | 2312344642 | fahad.athoy@northsouth.edu |
-| Md. Rezwan Ahmed | 2312861042 | rezwan@northsouth.edu |
+| Md. Rezwan Ahmed | 2312861042 | rezwan.ahmed1@northsouth.edu |
 
 ## What this project does
 
