@@ -1,6 +1,10 @@
 # WM-ReID: Video-based Person Re-identification Using a World Model
 
-CSE 465 (Section 3), Fall 2026, North South University
+<p align="center">
+  <img src="paper/figs/fig2_arch.png" alt="WM-ReID Main Methodology" width="100%">
+</p>
+
+CSE 465 (Section 3), Fall 2026, North South University  
 Supervisor: Dr. Nabeel Mohammed
 
 | Name | ID | Email |
